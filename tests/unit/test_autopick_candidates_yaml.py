@@ -33,7 +33,7 @@ def test_yaml_has_all_required_dims():
     # D4 (2026-05): yaml 强制含全 14 个 autopick 可配置 dim
     # 注: HHHH-4 `backward_prefetch` 不在此列 (memory lever, 非 perf-max sweep dim)
     expected = {"pp", "tp", "zero", "recompute", "offload",
-                "ep", "hsdp_g", "sp", "nmb",
+                "ep", "hsdp_g", "sp", "mb", "nmb",
                 "domino_ep", "domino_chunks",
                 "amp_dtype", "pp_schedule", "num_chunks"}
     assert set(cfg.dim_names()) == expected
@@ -237,7 +237,7 @@ def test_recompute_offload_default_is_enum_not_heuristic():
 
 def test_is_heuristic_dim_false_for_others():
     cfg = load_autopick_candidates()
-    for dim_name in ("pp", "tp", "zero", "ep", "hsdp_g", "sp", "nmb"):
+    for dim_name in ("pp", "tp", "zero", "ep", "hsdp_g", "sp", "mb", "nmb"):
         assert is_heuristic_dim(cfg.dim(dim_name)) is False, (
             f"{dim_name} should not be heuristic"
         )

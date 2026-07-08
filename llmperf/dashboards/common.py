@@ -1170,9 +1170,10 @@ def render_shared_config_sidebar(
                 # streamlit 在 preset 切换时给一个"新 widget"，重置 default。
                 # 老 yaml_edit key 保留作 fallback。
                 _yaml_widget_key = f"{key_prefix}_yaml_edit_{preset}"
+                _yaml_reset_pending_key = f"{_yaml_widget_key}__reset_pending"
                 # 如果当前 widget key 还没存过（preset 刚切，或第一次进入），
                 # 用最新的 default 初始化
-                if _yaml_widget_key not in _ss:
+                if _yaml_widget_key not in _ss or _ss.pop(_yaml_reset_pending_key, False):
                     _ss[_yaml_widget_key] = _yaml_default_text
 
                 _yaml_text = st.text_area(
@@ -1199,7 +1200,7 @@ def render_shared_config_sidebar(
                 with _btn_col1:
                     if st.button("↻ 重置为预设", key=f"{key_prefix}_yaml_reset",
                                  use_container_width=True):
-                        _ss[_yaml_widget_key] = _yaml_default_text
+                        _ss[_yaml_reset_pending_key] = True
                         st.rerun()
                 with _btn_col2:
                     if st.button("📋 复制示例 YAML", key=f"{key_prefix}_yaml_copy_hint",

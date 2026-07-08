@@ -36,3 +36,35 @@ class TestShouldRunAutoBase:
         # 用户 picks 列表完全不含 auto_pp → auto base 不跑
         assert _should_run_auto_base(auto_pp=8, pp_picks=(1, 2)) is False
         assert _should_run_auto_base(auto_pp=4, pp_picks=(1,)) is False
+
+    def test_mb_pick_skips_auto_base_when_auto_mb_not_allowed(self) -> None:
+        assert _should_run_auto_base(
+            auto_pp=4,
+            pp_picks=(4,),
+            auto_mb=1,
+            mb_picks=(2,),
+        ) is False
+
+    def test_mb_pick_allows_auto_base_when_auto_pick_token_used(self) -> None:
+        assert _should_run_auto_base(
+            auto_pp=4,
+            pp_picks=(4,),
+            auto_mb=1,
+            mb_picks=("auto_pick",),
+        ) is True
+
+    def test_nmb_pick_skips_auto_base_when_auto_nmb_not_allowed(self) -> None:
+        assert _should_run_auto_base(
+            auto_pp=4,
+            pp_picks=(4,),
+            auto_nmb=16,
+            nmb_picks=(32,),
+        ) is False
+
+    def test_nmb_pick_allows_auto_base_when_auto_nmb_allowed(self) -> None:
+        assert _should_run_auto_base(
+            auto_pp=4,
+            pp_picks=(4,),
+            auto_nmb=16,
+            nmb_picks=(16, 32),
+        ) is True

@@ -76,6 +76,7 @@ class AutopickCandidatesYAML(BaseModel):
     ep: DimConfig
     hsdp_g: DimConfig
     sp: DimConfig
+    mb: DimConfig
     nmb: DimConfig
     # D4: domino_ep + amp_dtype + pp_schedule + num_chunks (autopick 实际填的)
     domino_ep: DimConfig
@@ -96,7 +97,7 @@ class AutopickCandidatesYAML(BaseModel):
     def dim_names(self) -> list[str]:
         """All dim names in YAML order (matches widget render order)."""
         return ["pp", "tp", "zero", "recompute", "offload",
-                "ep", "hsdp_g", "sp", "nmb",
+                "ep", "hsdp_g", "sp", "mb", "nmb",
                 # D4 (2026-05) 5 个新 dim
                 "domino_ep", "domino_chunks",
                 "amp_dtype", "pp_schedule", "num_chunks"]

@@ -175,6 +175,21 @@ sp:
     - literal 1/2/4/8 = 强制具体 sp
     - 长 context (256K+, 1M) 必开 sp ≥ 4
 
+mb:
+  options: [1, 2, 4, 8, 16, 32, 64]
+  default: ["auto_pick"]
+  allow_add: true
+  help: |
+    micro_batch (= MBS, 每个 microbatch 的 sequence 数)。
+    含义: 单个 forward/backward microbatch 内每个 data rank 处理的样本数。
+    影响:
+    - **正向**: 增大 MBS 可提高单次 GEMM/attention 的 batch 维度, 有时提升算子效率
+    - **负向**: activation/HBM 占用近似随 MBS 线性增长, 长序列或大模型容易 OOM
+    可选值:
+    - 默认 [auto_pick] = 使用 auto_pick 选出的 micro_batch
+    - 手动固定: `mb: [2]` 或别名 `micro_batch: [2]`
+    - 多值 sweep: `mb: [1, 2, 4]`
+
 nmb:
   options: [1, 2, 4, 8, 16, 32]
   default: ["auto_pick"]

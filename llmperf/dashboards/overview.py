@@ -67,19 +67,46 @@ def _format_rc_offload(strategy_dict: dict) -> str:
         return "—"
 
 
-def _should_run_auto_base(auto_pp: int, pp_picks: tuple) -> bool:
+def _pick_list_allows_auto(auto_value, picks: tuple) -> bool:
+    """Return whether auto_value is allowed by an explicit YAML pick list."""
+    if not picks:
+        return True
+    for raw in picks:
+        if isinstance(raw, str) and raw == "auto_pick":
+            return True
+        try:
+            if int(raw) == int(auto_value):
+                return True
+        except (TypeError, ValueError):
+            if raw == auto_value:
+                return True
+    return False
+
+
+def _should_run_auto_base(
+    auto_pp: int,
+    pp_picks: tuple,
+    auto_mb: int | None = None,
+    mb_picks: tuple = (),
+    auto_nmb: int | None = None,
+    nmb_picks: tuple = (),
+) -> bool:
     """Auto base candidate (`auto_pick` 原样, 含 auto_pp) 是否应进 candidates 列表。
 
     规则: 用户在 YAML 显式限制 `pp: [...]` 且不含 auto_pp 时, **不跑** auto base ——
     否则 H800 等大集群 auto.pp=8 仍出现在 candidates, _rank() 按 MFU 最高选 →
     winner 仍可能是 pp=8, 违反用户限制 (2026-05 bug 二修)。
 
-    - `pp_picks=()` (空) → True (用户未限制, 跑 auto base, 最快路径)
-    - `pp_picks=(1,)` + `auto_pp=8` → False (auto base 不进入 candidates)
-    - `pp_picks=(1, 8)` + `auto_pp=8` → True (auto base 合法, 进入)
-    - `pp_picks=(1,)` + `auto_pp=1` → True (auto base 就是用户想要的)
+    `nmb_picks` 同理：用户显式 `nmb: [32]` 时, auto base 的 nmb=16 不应
+    进入候选集, 否则结果表仍会出现被用户排除的 nmb。
     """
-    return (not pp_picks) or (auto_pp in pp_picks)
+    if not _pick_list_allows_auto(auto_pp, pp_picks):
+        return False
+    if auto_mb is not None and not _pick_list_allows_auto(auto_mb, mb_picks):
+        return False
+    if auto_nmb is None:
+        return True
+    return _pick_list_allows_auto(auto_nmb, nmb_picks)
 
 
 def _model_tp_cap(model) -> int:
@@ -296,6 +323,7 @@ def _build_sweep_candidates(
         "ep": auto_dict.get("moe_ep") or auto_dict.get("ep") or 1,
         "hsdp_g": auto_dict.get("hsdp_group_size"),
         "sp": int(auto_dict.get("sp", 1) or 1),
+        "mb": int(auto_dict.get("micro_batch", 1) or 1),
         "nmb": auto_dict.get("num_microbatches", 1),
         "domino_ep": bool(auto_dict.get("domino_ep", True)),
         "domino_chunks": int(auto_dict.get("domino_chunks", 4)),
@@ -386,6 +414,18 @@ def _build_sweep_candidates(
     sp_picks = _picks("sp")
     sp_values = [int(v) for v in sp_picks] if sp_picks else [int(auto_dict.get("sp", 1) or 1)]
 
+    mb_picks = _picks("mb")
+    mb_values = (
+        [int(v) for v in mb_picks]
+        if mb_picks else [int(auto_dict.get("micro_batch", 1) or 1)]
+    )
+
+    nmb_picks = _picks("nmb")
+    nmb_values = (
+        [int(v) for v in nmb_picks]
+        if nmb_picks else [int(auto_dict.get("num_microbatches", 1) or 1)]
+    )
+
     # EP / HSDP_g 候选 list 提前不算（per-tp/per-zero 才能算 base_dp）；
     # 用户 picks 直接传到内层 cartesian (already resolved)
     ep_picks = _picks("ep")
@@ -433,6 +473,8 @@ def _build_sweep_candidates(
         auto_dict.get("moe_ep") or 1,
         auto_dict.get("hsdp_group_size"),
         auto_dict.get("sp", 1) or 1,
+        int(auto_dict.get("micro_batch", 1) or 1),
+        int(auto_dict.get("num_microbatches", 1) or 1),
         bool(auto_dict.get("domino_ep", True)),
         int(auto_dict.get("domino_chunks", 4)),
         auto_dict.get("amp_dtype", "bf16"),
@@ -494,86 +536,96 @@ def _build_sweep_candidates(
                         for ep_v in ep_values:
                             for hg in hsdp_iter:
                                 for sp_v in sp_values:
-                                  # **D8 (2026-05)**: 5 个新 dim 内层 cartesian
-                                  # (常态单值, 不爆炸; 用户 sweep 才多值)
-                                  for dom_ep in domino_ep_values:
-                                   for dom_n in domino_chunks_values:
-                                    for amp_dt in amp_dtype_values:
-                                     for pp_sch in pp_schedule_values:
-                                      for nchunk in num_chunks_values:
-                                        sd = dict(sd_pp_tp)
-                                        sd["recompute"] = recompute
-                                        sd["offload_activations"] = offload
-                                        # EP override：moe_ep + moe_dp 联动
-                                        if model.is_moe and ep_v != sd.get("moe_ep"):
-                                            sd["moe_ep"] = ep_v
-                                            sd["moe_dp"] = max(
-                                                1, sd["attn_dp"] // max(ep_v, 1)
-                                            )
-                                        # SP override：sp + attn_dp 联动
-                                        if sp_v > 1 and sd["attn_dp"] % sp_v == 0:
-                                            sd["sp"] = sp_v
-                                            sd["attn_dp"] = sd["attn_dp"] // sp_v
-                                            ep_cur = sd.get("moe_ep") or 1
-                                            sd["moe_dp"] = max(
-                                                1, sd["attn_dp"] // max(ep_cur, 1)
-                                            )
-                                        elif sp_v == 1:
-                                            sd["sp"] = 1
-                                        # HSDP_g（仅 zero=3 有意义）
-                                        if zero == 3:
-                                            sd["hsdp_group_size"] = hg
+                                    for mb_v in mb_values:
+                                        for nmb_v in nmb_values:
+                                            # **D8 (2026-05)**: 5 个新 dim 内层 cartesian
+                                            # (常态单值, 不爆炸; 用户 sweep 才多值)
+                                            for dom_ep in domino_ep_values:
+                                                for dom_n in domino_chunks_values:
+                                                    for amp_dt in amp_dtype_values:
+                                                        for pp_sch in pp_schedule_values:
+                                                            for nchunk in num_chunks_values:
+                                                                sd = dict(sd_pp_tp)
+                                                                sd["recompute"] = recompute
+                                                                sd["offload_activations"] = offload
+                                                                # EP override：moe_ep + moe_dp 联动
+                                                                if model.is_moe and ep_v != sd.get("moe_ep"):
+                                                                    sd["moe_ep"] = ep_v
+                                                                    sd["moe_dp"] = max(
+                                                                        1, sd["attn_dp"] // max(ep_v, 1)
+                                                                    )
+                                                                # SP override：sp + attn_dp 联动
+                                                                if sp_v > 1 and sd["attn_dp"] % sp_v == 0:
+                                                                    sd["sp"] = sp_v
+                                                                    sd["attn_dp"] = sd["attn_dp"] // sp_v
+                                                                    ep_cur = sd.get("moe_ep") or 1
+                                                                    sd["moe_dp"] = max(
+                                                                        1, sd["attn_dp"] // max(ep_cur, 1)
+                                                                    )
+                                                                elif sp_v == 1:
+                                                                    sd["sp"] = 1
+                                                                sd["micro_batch"] = int(mb_v)
+                                                                sd["num_microbatches"] = int(nmb_v)
+                                                                # HSDP_g（仅 zero=3 有意义）
+                                                                if zero == 3:
+                                                                    sd["hsdp_group_size"] = hg
 
-                                        # **D8** 5 新 dim 直 override sd
-                                        sd["domino_ep"] = dom_ep
-                                        sd["domino_chunks"] = dom_n
-                                        sd["amp_dtype"] = amp_dt
-                                        sd["pp_schedule"] = pp_sch
-                                        sd["num_chunks"] = nchunk
+                                                                # **D8** 5 新 dim 直 override sd
+                                                                sd["domino_ep"] = dom_ep
+                                                                sd["domino_chunks"] = dom_n
+                                                                sd["amp_dtype"] = amp_dt
+                                                                sd["pp_schedule"] = pp_sch
+                                                                sd["num_chunks"] = nchunk
 
-                                        # de-dup key (加 5 个新 dim 进 key)
-                                        dedup_key = (
-                                            sd.get("pp", 1), sd.get("tp", 1),
-                                            sd.get("zero_stage", 1),
-                                            recompute, bool(offload),
-                                            sd.get("moe_ep") or 1,
-                                            sd.get("hsdp_group_size"),
-                                            sd.get("sp", 1) or 1,
-                                            dom_ep, dom_n, amp_dt, pp_sch, nchunk,
-                                        )
-                                        if dedup_key in seen:
-                                            continue
-                                        seen.add(dedup_key)
+                                                                # de-dup key (加 mb/nmb 与 5 个新 dim 进 key)
+                                                                dedup_key = (
+                                                                    sd.get("pp", 1), sd.get("tp", 1),
+                                                                    sd.get("zero_stage", 1),
+                                                                    recompute, bool(offload),
+                                                                    sd.get("moe_ep") or 1,
+                                                                    sd.get("hsdp_group_size"),
+                                                                    sd.get("sp", 1) or 1,
+                                                                    sd.get("micro_batch", 1) or 1,
+                                                                    sd.get("num_microbatches", 1) or 1,
+                                                                    dom_ep, dom_n, amp_dt, pp_sch, nchunk,
+                                                                )
+                                                                if dedup_key in seen:
+                                                                    continue
+                                                                seen.add(dedup_key)
 
-                                        # tag (5 新 dim 仅非 auto / 非默认时露出)
-                                        tag_parts = [f"pp={pp}"]
-                                        if tp != 1:
-                                            tag_parts.append(f"tp={tp}")
-                                        tag_parts.append(f"z={zero}")
-                                        tag_parts.append(f"rc={recompute[:3]}")
-                                        if ep_v >= 2 and ep_v != (auto_dict.get("moe_ep") or 0):
-                                            tag_parts.append(f"ep={ep_v}")
-                                        if hg is not None and zero == 3:
-                                            tag_parts.append(f"g={hg}")
-                                        if sp_v > 1:
-                                            tag_parts.append(f"sp={sp_v}")
-                                        if offload:
-                                            tag_parts.append("off")
-                                        # **D8** tag 5 新 dim (仅显式改时露出, 避免冗余)
-                                        if dom_ep != _auto_per_dim["domino_ep"]:
-                                            tag_parts.append(
-                                                "dom" if dom_ep else "no-dom"
-                                            )
-                                        if (dom_ep and
-                                                dom_n != _auto_per_dim["domino_chunks"]):
-                                            tag_parts.append(f"N={dom_n}")
-                                        if amp_dt != _auto_per_dim["amp_dtype"]:
-                                            tag_parts.append(amp_dt)
-                                        if pp > 1 and pp_sch != _auto_per_dim["pp_schedule"]:
-                                            tag_parts.append(pp_sch)
-                                        if nchunk != _auto_per_dim["num_chunks"]:
-                                            tag_parts.append(f"nch={nchunk}")
-                                        candidates.append((sd, " ".join(tag_parts)))
+                                                                # tag (5 新 dim 仅非 auto / 非默认时露出)
+                                                                tag_parts = [f"pp={pp}"]
+                                                                if tp != 1:
+                                                                    tag_parts.append(f"tp={tp}")
+                                                                tag_parts.append(f"z={zero}")
+                                                                tag_parts.append(f"rc={recompute[:3]}")
+                                                                if ep_v >= 2 and ep_v != (auto_dict.get("moe_ep") or 0):
+                                                                    tag_parts.append(f"ep={ep_v}")
+                                                                if hg is not None and zero == 3:
+                                                                    tag_parts.append(f"g={hg}")
+                                                                if sp_v > 1:
+                                                                    tag_parts.append(f"sp={sp_v}")
+                                                                if int(mb_v) != int(_auto_per_dim["mb"] or 1):
+                                                                    tag_parts.append(f"mb={int(mb_v)}")
+                                                                if int(nmb_v) != int(_auto_per_dim["nmb"] or 1):
+                                                                    tag_parts.append(f"nmb={int(nmb_v)}")
+                                                                if offload:
+                                                                    tag_parts.append("off")
+                                                                # **D8** tag 5 新 dim (仅显式改时露出, 避免冗余)
+                                                                if dom_ep != _auto_per_dim["domino_ep"]:
+                                                                    tag_parts.append(
+                                                                        "dom" if dom_ep else "no-dom"
+                                                                    )
+                                                                if (dom_ep and
+                                                                        dom_n != _auto_per_dim["domino_chunks"]):
+                                                                    tag_parts.append(f"N={dom_n}")
+                                                                if amp_dt != _auto_per_dim["amp_dtype"]:
+                                                                    tag_parts.append(amp_dt)
+                                                                if pp > 1 and pp_sch != _auto_per_dim["pp_schedule"]:
+                                                                    tag_parts.append(pp_sch)
+                                                                if nchunk != _auto_per_dim["num_chunks"]:
+                                                                    tag_parts.append(f"nch={nchunk}")
+                                                                candidates.append((sd, " ".join(tag_parts)))
 
     return candidates
 
@@ -725,8 +777,16 @@ def _simulate_model_on_clusters(
         # _build_sweep_candidates 已正确替换值,不会"偷漏")。
         candidates: list[tuple[dict, str]] = []
         auto_pp = auto_dict.get("pp", 1)
+        auto_mb = int(auto_dict.get("micro_batch", 1) or 1)
+        auto_nmb = int(auto_dict.get("num_microbatches", 1) or 1)
         pp_picks = sweep_picks.get("pp", ())
-        if _should_run_auto_base(auto_pp, pp_picks):
+        mb_picks = sweep_picks.get("mb", ())
+        nmb_picks = sweep_picks.get("nmb", ())
+        if _should_run_auto_base(
+            auto_pp, pp_picks,
+            auto_mb=auto_mb, mb_picks=mb_picks,
+            auto_nmb=auto_nmb, nmb_picks=nmb_picks,
+        ):
             candidates.append((auto_dict, f"pp={auto_pp} (auto)"))
         any_picks = any(bool(v) for v in sweep_picks.values())
         if any_picks:
@@ -1282,7 +1342,7 @@ def render(key_prefix: str = "ov") -> None:
     # multiselects 重新预填 + committed 也同步刷新（自动重跑新 model 的 auto）。
     # **Phase F++ YAML 驱动 (2026-05)**: _sweep_meta 由
     # `llmperf/configs/autopick_candidates.yaml` 加载, 跟 autopick_best 共用 source。
-    # YAML 维度顺序: pp/tp/zero/recompute/offload/ep/hsdp_g/sp/nmb
+    # YAML 维度顺序: pp/tp/zero/recompute/offload/ep/hsdp_g/sp/mb/nmb
     from llmperf.configs.autopick_candidates import (
         is_heuristic_dim as _is_heuristic_dim,
         load_autopick_candidates as _load_autopick_cfg,
@@ -1369,6 +1429,7 @@ def render(key_prefix: str = "ov") -> None:
             "ep":            "Expert 并行 (MoE 跨 ep group 切 expert)。 含义: ep=N 每 rank 持 n_experts/N 个 expert, 用 alltoall 路由 token。 影响: 减 expert 权重 1/ep 但每 layer 2 alltoall。 auto_pick = max common divisor ≤ n_experts of (dp, n_experts); dense→1",
             "hsdp_g":        "HSDP group_size (zero=3 only, 跨 dp 分 inner group)。 含义: group 内 param AG 走 intra-node, group 间 grad AR iter-end。 影响: AG 走快 NVLink/UB 而非慢 IB。 auto_pick = 最快非 intra_package tier domain 内最大 dp 因子",
             "sp":            "Sequence 并行 (跨 rank 切 seq 维度, Ulysses/Ring)。 含义: sp=N 每 rank 持 seq/N token 的 K/V, ring/all2all 交换。 影响: 减 attn activation 1/sp 让长 context 可行。 'seq/4k' = seq_len//4096 (per-rank seq≈4k); 'seq/Nk' = seq_len//(N×1024)",
+            "mb":            "micro_batch/MBS。 含义: 每个 microbatch 内每个 data rank 的 sequence 数。 影响: 大 MBS 提高单次算子 batch 维度, 但 activation/HBM 近似线性增长。 auto_pick = 使用 auto_pick 输出的 micro_batch; 手动可写 mb: [2] 或 micro_batch: [2]",
             "nmb":           "num_microbatches (pp>1: 1F1B mb 数; pp=1: grad accumulation steps)。 含义: 把 global batch 切 nmb 份累加。 影响: 大 nmb hide PP bubble (pp>1) 或摊销 HSDP AR (pp=1) 但 iter ∝ nmb。 auto_pick = pp>1 时 ≈4*pp; pp=1 时 nmb=1 + MBS 放大",
             "domino_ep":     "Domino EP (Comet/EPS-MoE): MoE dispatch_a2a/expert/combine_a2a 拆 chunk 让 compute hide a2a。 含义: chunk pipelined 让 NIC 跟 cube 重叠。 影响: hide a2a ~70-80% (实测 Comet ICLR'25)。 默认 [true] = SOTA; false = 保守 baseline",
             "domino_chunks": "Domino 切 N chunk 数。 含义: N 大 hide 多但 α-overhead (N×launch latency) 加。 可选 [2,4,8,16]: N=4 (默认) Comet 推荐; N=8 EPS-MoE 报更高 hide 需 per-expert tokens ≥ 1024; N≥16 α 反让 a2a 变长",
@@ -1437,6 +1498,7 @@ def render(key_prefix: str = "ov") -> None:
             return {}, ["YAML 顶层必须是 dict (key=dim_name, val=list)"]
         picks: dict[str, tuple] = {}
         for k, v in parsed.items():
+            k = "mb" if k == "micro_batch" else k
             if k not in _yaml_cfg.dim_names():
                 errors.append(f"未知维度 '{k}', 跳过")
                 continue
