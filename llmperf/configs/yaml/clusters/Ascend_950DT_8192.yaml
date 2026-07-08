@@ -1,0 +1,43 @@
+name: Ascend_950DT_8192
+description: 昇腾 950DT 多 SuperPoD：8 个 1024-die SuperPoD，跨 SuperPoD RoCE 互联
+cluster_type: traditional_cluster
+nodes:
+- gpus_per_node: 1024
+  gpu_type: Ascend_950DT
+  intra_node_topology: ub_switch
+  intra_node_bandwidth: 200000000000.0
+  intra_node_latency: 2.1e-06
+  uplinks_per_node: 1024
+  uplink_bandwidth_per_nic: 50000000000.0
+  gpu_specs_ref: Ascend_950DT
+inter_node_connect: roce
+inter_node_bandwidth: 50000000000.0
+inter_node_latency: 5.0e-06
+supports_in_network_reduce: false
+num_nodes: 8
+total_gpus: 8192
+logical_as_single: false
+topology_tiers:
+- name: switch_64
+  domain_size: 64
+  bandwidth: 400000000000.0
+  latency: 2.0e-06
+  supports_in_network_reduce: true
+  technology: ub_switch
+  bw_utilization: 0.7
+- name: superpod_1024
+  domain_size: 1024
+  bandwidth: 200000000000.0
+  latency: 2.1e-06
+  supports_in_network_reduce: true
+  technology: ub_switch
+  bw_utilization: 0.7
+- name: inter_superpod_8192
+  domain_size: 8192
+  bandwidth: 50000000000.0
+  latency: 5.0e-06
+  supports_in_network_reduce: false
+  technology: roce
+  bw_utilization: 0.7
+confidence:
+  '*': high

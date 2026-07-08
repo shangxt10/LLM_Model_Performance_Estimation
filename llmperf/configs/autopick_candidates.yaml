@@ -1,0 +1,319 @@
+# autopick 候选维度配置 (Phase F++ 重构, 2026-05)。
+#
+# Source of truth for:
+#   - `llmperf.core.strategy_search.auto_pick_best` 候选枚举
+#   - `llmperf.dashboards.overview` widget 渲染 (options / default / help)
+#
+# 每维 schema (Pydantic `DimConfig`):
+#   options:     list — widget 下拉建议值列表 (用户可勾或手动加新值)
+#   default:     list — 不勾选 widget 时 autopick 跑的候选列表
+#   allow_add:   bool — widget 是否允许用户输入新值 (数字维度通常 true)
+#   help:        str  — widget 悬停 ❓ 显示的描述
+#   heuristic:   dict — 仅 recompute / offload 有, 描述 OOM escalation 顺序
+#
+# 特殊 token (在 options 或 default 里可以出现):
+#   - "auto_pick"  → 运行时调 `auto_pick()` 取该维度的单值
+#   - "heuristic"  → 仅 recompute/offload: 走 OOM-driven escalation (按
+#                    memory_escalation.combinations 顺序找最便宜 memory-safe 组合)
+#   - "seq/Nk"     → 运行时算 `seq_len // (N * 1024)` (e.g. "seq/4k" = seq_len/4096)
+#   - 字面量       → int / bool / str 直接用 (e.g. 1, true, "selective")
+
+pp:
+  # **真实多 stage DAG 仿真 (2026-05) 上限 pp≤8**: pp>1 走真跑多 stage/mb DAG
+  # (cross-stage p2p + per-die 显存), pp=16 时 W=2pp DAG ~30万节点 / ~60s/sim 不可行,
+  # 故 options 限 {1,2,4,8}。 更大 pp 须降级闭式 (本仿真不支持)。
+  options: [1, 2, 4, 8]
+  # 默认 [1, 4]: sweep 2 个常见档位 (无 PP vs 中度 PP)。 pp=1 路径在 MoE/MLA 模型
+  # 上更稳更快 (dp 吸收 ranks, EP a2a 不跨 stage); pp=4 给中等 MoE / 大 dense
+  # 模型一个对比 baseline。 大集群 / DSV4/fake-kimi-10T 等超大 model 可手动加
+  # [1, 4, 8] 或 "auto_pick" token。
+  default: [1, 4]
+  allow_add: true
+  help: |
+    Pipeline 流水线并行 (stage 数, 把 num_layers 切成 pp 段, 跨 stage 走 PP p2p)。
+    含义: pp=N → 每 stage 持 num_layers/N 层, 全部 stage 物理上不同 rank。
+    影响:
+    - **正向**: 减 per-rank 权重显存 (1/N), 减 activation 显存 (跟 nmb 配 1F1B);
+      让大 model fit 单 die 显存
+    - **负向**: PP bubble (warmup + cooldown 占 (pp-1) 个 mb time); cross-stage
+      p2p send/recv 加 NIC 占用; nmb 必须 ≥ pp 才能 hide bubble (典型 nmb=4×pp)
+    可选值:
+    - 默认 [1, 4] = sweep 无 PP vs 中度 PP
+    - 加 "auto_pick" = 启发式 max(1, num_layers//4), 但被 clamp 到 ≤8
+    - 具体多值 = sweep cartesian (e.g. [1, 4, 8]); 真实多 stage 仿真上限 pp=8
+    - pp 须能整除 num_layers (不整除时 simulator 自动 OOM 跳过)
+
+tp:
+  options: [1, 2, 4, 8]
+  default: [1]
+  allow_add: true
+  help: |
+    Tensor 并行 (Megatron-style, 跨 rank 切 weight 矩阵的 row/col 维)。
+    含义: tp=N → 每个 attention/FFN 矩阵分 N 份, forward 用 AllReduce 拼接。
+    影响:
+    - **正向**: 减 per-rank 权重显存 (1/N) + 减 FLOPS/rank
+    - **负向**: 每 layer 2 个 AllReduce (intra-node NVLink/UB, latency μs 级 ×
+      num_layers × 2 fwd+bwd); MoE/MLA 模型 QKV 矩阵小, AR overhead 比 saved
+      compute 大 → tp=1 几乎总赢
+    可选值:
+    - 默认仅 [1]: MoE/MLA 模型 (DSV3/K2.6/GLM-5.1/fake-kimi-10T) 不开 tp
+    - dense 模型 (Llama-style) 可改 [1, 8] sweep
+    - 受 model.num_attention_heads / num_kv_heads 整除约束
+
+zero:
+  options: [1, 2, 3]
+  default: [1, 2, 3]
+  allow_add: false
+  help: |
+    ZeRO 切分阶段 (DeepSpeed convention, 跨 dp dim 切 optimizer / grad / param)。
+    含义: zero=N → 把 optim state (z1) / + grad (z2) / + param (z3) 跨 dp shard。
+    影响:
+    - **正向**: per-rank 显存大幅减 (z3 最省 ~1/dp); z3 + HSDP 让 1T+ 模型可行
+    - **负向**: z2 加 RS+AG (grad reduce-scatter + param allgather, 每 layer 1 对);
+      z3 加 param AG per fwd/bwd, 总 comm O(num_layers × hidden × dtype) bytes;
+      HSDP_g 控制 AG 跨 inter-node 还是 intra-node
+    可选值:
+    - 1 = optim shard only (最少 comm)
+    - 2 = optim + grad shard (加 grad RS at iter end)
+    - 3 = optim + grad + param shard (HSDP 常用, comm 最重但显存最省)
+    - 默认全 sweep [1, 2, 3], OOM 自动跳过单个不可行
+
+recompute:
+  options: ["none", "selective", "sublayer", "full"]
+  # **PP 修 (2026-05-27)**: default 从 ['heuristic'] 改成显式枚举。
+  # 用户洞察: OO 修后 heuristic 已退化成等价 cartesian 枚举 (展开 yaml.
+  # memory_escalation.combinations 里 unique 值), 无任何"按代价 first-safe"
+  # 特殊语义 → 直接写 enum 更直白, 不再隐藏背后的 _picks token resolve 逻辑。
+  # 默认枚举 sweep [none, selective, sublayer] (不含 full, 跟 W 修一致)。
+  # 用户需要 full 时手动加: `recompute: ['none', 'selective', 'sublayer', 'full']`
+  default: ["none", "selective", "sublayer"]
+  allow_add: false
+  help: |
+    Activation 重算策略 (gradient checkpointing, 用 compute 换 activation 显存)。
+    含义: bwd 时丢掉 fwd 的中间 activation, 需要时重新跑 fwd 部分。
+    影响:
+    - **正向**: 减 activation 显存 (full 最省 ~75%, sublayer ~50%, selective ~30%)
+    - **负向**: 多跑 1 次 fwd (HFU 涨 ~25-30%, MFU 跌相应比例); iter_time 涨
+    可选值:
+    - none = 不重算 (最快, activation 显存大)
+    - selective = 仅重算 mem-bound op (rmsnorm/swiglu, 30% activation saved)
+    - sublayer = 整块 transformer block 重算 (DSV3 paper §3.5, 50% saved)
+    - full = 全部重算 (最省显存, 但 HFU 涨 33% MFU 跌相应)
+    - **默认 [none, selective, sublayer]**: cartesian sweep 3 个候选, 跟
+      offload 的 [false, true] 联合 = 6 个候选, _rank 选 max-MFU winner。
+      **不含 full** (W 修, HFU +33% 让 perf 数字过悲观)。 用户需要 full 时手动加。
+
+offload:
+  options: [false, true]
+  # **PP 修 (2026-05-27)**: 同 recompute, default 改成显式 enum [false, true]。
+  default: [false, true]
+  allow_add: false
+  help: |
+    CPU activation offload (async PCIe H2D/D2H, fwd 算完往 host 搬 activation)。
+    含义: fwd 算 activation 后 async 拷到 CPU pinned memory, bwd 时 prefetch 回 GPU。
+    影响:
+    - **正向**: 减 GPU activation 显存 (取决于 PCIe BW 跟 compute time 比, 通常
+      省 30-60% activation)
+    - **负向**: PCIe H2D/D2H 占带宽 (32 GB/s); 跟 compute overlap 不完美时加 iter_time
+    可选值:
+    - false = 不 offload (无 PCIe overhead)
+    - true = offload (省显存但加 PCIe overhead)
+    - **默认 [false, true]**: cartesian sweep 2 候选, 跟 recompute [none/sel/sub]
+      联合 = 6 候选, _rank 选 max-MFU winner。
+
+ep:
+  # **Y/Z 修 (2026-05)**: 加 512/768/1024 让大 expert 模型 (fake-kimi-10T 1024
+  # expert / 未来 K3+ 768/1024) sweep 可手动选大 ep 值。
+  options: [1, 8, 16, 32, 64, 128, 192, 256, 384, 512, 768, 1024]
+  default: ["auto_pick"]
+  allow_add: true
+  help: |
+    Expert 并行 (MoE only, 把 routed expert 跨 ep group 切分, dense 模型忽略)。
+    含义: ep=N → 每 rank 持 num_routed_experts/N 个 expert, token routing 用
+    alltoall 跨 ep group 发送/收回。
+    影响:
+    - **正向**: 减 per-rank expert 权重显存 (1/ep); 让 1T+ MoE 模型可行
+    - **负向**: 每 MoE layer 2 个 alltoall (dispatch + combine), 流量 ∝ tokens
+      × top_k × hidden; ep 大 → alltoall 跨 inter-node, 慢; ep 小 → tokens 集中,
+      负载不均
+    可选值:
+    - 默认 [auto_pick] = max common divisor ≤ n_experts of (dp, n_experts)
+    - 多值 sweep (e.g. DSV3 [128, 256] 对比 a2a 流量 vs experts/rank)
+    - 约束: ep | dp 且 ep | num_routed_experts (不整除 silent skip)
+
+hsdp_g:
+  options: [8, 16, 32, 64, 128, 256, 288, 384]
+  default: ["auto_pick"]
+  allow_add: true
+  help: |
+    HSDP group_size (Hierarchical Sharded Data Parallel, 仅 zero=3 + dp ≥ 16 有效)。
+    含义: 把 dp ranks 分 g-rank inner group, group 内 param shard (intra-node fast
+    AG), group 间 grad AllReduce (inter-node, iter-end 一次)。
+    影响:
+    - **正向**: AG (param) 用 intra-node 高带宽 NVLink/UB, 不走慢 IB
+    - **负向**: cross-group AR 跑 iter-end (跟 compute serial), g 大 → 跨更多 rank
+      但 cross-group AR 更慢 (因为 1/g 越小流量越小)
+    可选值:
+    - 默认 [auto_pick] = 最快非 intra_package tier domain 内最大 dp 因子 (e.g. H800
+      8 dies/node → g=8 走 intra-node)
+    - 多值 sweep (e.g. [8, 64] 对比 intra-node vs cross-pod)
+
+sp:
+  options: [1, "seq/4k", 4, "seq/8k", 8, 16, 32, "seq/16k", 64, "seq/64k", 128]
+  default: ["seq/4k"]
+  allow_add: true
+  help: |
+    Sequence 并行 (Ulysses / Ring attention, 跨 rank 切 seq 维度)。
+    含义: sp=N → 每 rank 持 seq/N 个 token 的 K/V, attention 用 ring 或 all2all
+    跨 rank 交换 K/V。
+    影响:
+    - **正向**: 减 attention activation 显存 (1/sp); 让 long context (≥ 8K) 可行
+    - **负向**: ring AR (K/V exchange) per FA step, 加 intra-node comm
+    可选值:
+    - 默认 ['seq/4k'] = seq_len // 4096 (即 per-rank seq ≈ 4K, seq≤4k 时 sp=1)
+    - 'seq/Nk' = seq_len // (N × 1024) (auto 公式)
+    - literal 1/2/4/8 = 强制具体 sp
+    - 长 context (256K+, 1M) 必开 sp ≥ 4
+
+nmb:
+  options: [1, 2, 4, 8, 16, 32]
+  default: ["auto_pick"]
+  allow_add: true
+  help: |
+    num_microbatches (= pp 时 1F1B microbatch 数; pp=1 时 = grad accumulation steps)。
+    含义: 把 global batch 切 nmb 份, 每份独立 fwd+bwd, 然后累加 grad。
+    影响:
+    - **正向 (pp>1)**: hide PP bubble (nmb ≥ pp 时 bubble 占比 < 1/(nmb+pp))
+    - **正向 (pp=1)**: 跟 HSDP AR overlap (大 nmb 摊销 cross-group AR overhead)
+    - **负向**: iter_time ∝ nmb (单 iter 内 mb 数变多)
+    可选值:
+    - 默认 [auto_pick] = pp>1 时 ≈ 4×pp (1F1B 标准); pp=1 时 = 1 (单 mb + 大 MBS)
+    - 多值 sweep (e.g. [4, 16] 对比 throughput vs latency)
+
+# ── D4 (2026-05): yaml 强制含全 autopick 可配置 dim ──
+# 防止 yaml 默认 [auto_pick] 跟 autopick 实际填法分裂。 缺以下任一 dim 会
+# 让 load_autopick_candidates() raise YamlConfigError, dashboard 启动红色错误。
+
+domino_ep:
+  options: [false, true]
+  default: [true]                # SOTA 默认开 (Comet 86.5% hide on EP=8)
+  allow_add: false
+  help: |
+    Domino EP 优化: MoE EP 的 dispatch_a2a / expert_matmul / combine_a2a
+    通过 token 细粒度切分做 PP-like 流水, compute hide a2a。业界对应:
+    ByteDance Comet (ICLR'25) / EPS-MoE / Megatron 1F1B-A2A-Overlap。
+    - true (默认) = 开启 chunk 拆分, simulator 自然涌现 hide
+    - false = 关闭, dispatch → expert → combine 严格串行 (保守 baseline)
+    仅 MoE + ep>1 生效, dense / ep=1 自动 fallback 到 false 路径。
+
+# 注: HHHH-4 (2026-05-29) 的 `backward_prefetch` (ZeRO-3 BackwardPrefetch PRE/POST)
+# **不**放进 autopick sweep dim — 它是 memory-time trade-off lever, 不是 perf-max
+# 维度 (PRE 永远 MFU ≥ POST, autopick 选 max-MFU 必选 PRE, sweep 无意义)。
+# 用户要切 POST (省 PARAM_FULL 显存) 时, 在 run config yaml 直接设
+# `strategy.backward_prefetch: BACKWARD_POST` (ParallelStrategy 字段默认 BACKWARD_PRE)。
+
+domino_chunks:
+  options: [2, 4, 8, 16]
+  default: [4]                   # Comet 推荐, expert/a2a 平衡 case hide 70-80%
+  allow_add: true
+  help: |
+    Domino EP 切 N chunks。N=4 (默认) Comet 实测最优;
+    N=8 EPS-MoE 报告更高 hide 但需 per-expert tokens ≥ 1024;
+    N≥16 α-overhead (N×α launch latency) 反让总 a2a 变长。
+
+amp_dtype:
+  options: ["bf16", "fp16", "fp8", "fp4"]
+  default: ["auto_pick"]
+  allow_add: false
+  help: |
+    混合精度训练 dtype (主 GEMM 跑低精度, attn/norm/lm_head 仍 bf16)。
+    含义: amp_dtype=N → forward/backward 主 GEMM 用 N 精度, master weights 跟
+    optimizer state 仍 fp32。 simulator 用 N 算 cube/FA 时长。
+    影响:
+    - **正向**: 低精度 GEMM 跑得快 (fp8 ≈ 2× bf16, fp4 ≈ 4× bf16); 减权重显存
+    - **负向**: 精度损失需要 QAT + careful scaling; mixed precision overhead (attn
+      仍 bf16 让端到端加速 < 理论值)
+    可选值:
+    - bf16 = 业界 baseline (DSV3-BF16/K2.6/GLM-5.1 训练用)
+    - fp8 = DSV3-Paper 用 (block_mxfp8), end-to-end ~1.4-1.6× bf16
+    - fp4 = DSV4-Pro-Paper 用 (FP4 QAT), end-to-end ~2-2.5× bf16
+    - fp16 = legacy (无 fp8/fp4 硬件时退化)
+    - 默认 [auto_pick] = 跟随 model.paper_amp_dtype (各 model yaml 标注)
+
+pp_schedule:
+  # **PP 只留 DualPipe-V (2026-05-29, 用户要求)**: auto-pick sweep 只考虑 dualpipe_v;
+  # 其余 schedule (1f1b/zb_h1/dualpipe/gpipe) 闭式公式仍在 (back-compat/手动 yaml 可选),
+  # 但不进默认 sweep。
+  options: ["dualpipe_v"]
+  default: ["dualpipe_v"]
+  allow_add: false
+  help: |
+    PP 调度算法 (决定 fwd/bwd microbatch 在 stage 间怎么排时间)。
+    含义: 给定 pp + nmb, 不同 schedule 算法决定 bubble 大小 + cross-stage 通信
+    overlap 程度 + memory footprint。
+    影响:
+    - **bubble 大小**: gpipe > 1f1b ≈ zb_h1 > dualpipe (越小越好)
+    - **memory**: dualpipe 需 2× activation buffer (持 2 个并行方向); dualpipe_v
+      减半 (cut-in-half 单 stage activation)
+    - **comm**: dualpipe 加 cross-stage hide (实际 ~80% η); dualpipe_v 让 PP p2p
+      流量加倍 (cut-in-half 单 rank 跟 2 neighbor 通信)
+    可选值:
+    - **dualpipe (默认)** = DualPipe (DSV3 paper §3.4 SOTA): fwd+bwd 双向并行
+      hide bubble ~50%, 适合 MoE + EP a2a 大模型
+    - **dualpipe_v (NEW)** = DualPipe-V Cut-in-half (DeepSeek DualPipe repo):
+      * activation memory ↓ ~50% (单 stage vs dualpipe 2 stage)
+      * bubble 略大 ~16% (pp=8, 公式 (pp-1)/2 vs pp/2-1)
+      * PP p2p comm 加倍 (cut-in-half 让单 rank 跟 2 neighbor 通信)
+      适合 memory-tight 场景 (1T+ 模型 activation 紧)。 EP=1 时进一步退化为 ZB-V
+      (bubble 更小, Phase F++ 加)
+    - 1f1b = 1 forward 1 backward (Megatron 经典), bubble ≈ (pp-1)/(pp+nmb-1)
+    - zb_h1 = Zero-Bubble Hour-1 (Qi+ 2024): bwd 拆 input grad / weight grad
+      消 bubble ~0, 但加 memory + 调度复杂
+    - gpipe = naive GPipe (全 fwd 后全 bwd), bubble 大, 仅 reference
+    - 手动 sweep 可对比 1f1b vs zb_h1 vs dualpipe vs dualpipe_v 在同 pp 下的差异
+    - pp=1 时 schedule 被忽略 (无 stage 间调度)
+
+num_chunks:
+  options: [1, 2, 4, 8]
+  default: [1]
+  allow_add: true
+  help: |
+    PP num_chunks (interleaved 1F1B chunk 数, 把每 stage 的 layers 再切 K 段)。
+    含义: 1F1B 默认 1 chunk; interleaved 1F1B 把 stage 内 layers 切 K 段轮转跑,
+    让 fwd/bwd 更细颗粒度交错 → bubble 减小。
+    影响:
+    - **正向**: bubble 减小 1/K (理论), DSV3/V4 大模型常用
+    - **负向**: 每 stage 跑更多次 → cross-stage p2p 次数 ∝ K (更多 NIC 占用);
+      activation buffer 加 K×
+    可选值:
+    - 默认 [1] = 普通 1F1B (无 interleave)
+    - 2-4 = interleaved 1F1B (Megatron-LM 常用)
+    - 8 = 极端 interleave (bubble 最小但 comm 多)
+    - 仅 pp_schedule=1f1b/zb_h1 时生效, dualpipe 不用 num_chunks
+
+# ─── Runtime simulator flags (CCCC 修 2026-05-28) ────────────────────
+# 全局 v2 simulator 运行选项, 给 autopick / dashboard 当默认值用。 用户在 sidebar
+# toggle / cfg yaml 显式设 key 时覆盖 (优先级: cfg > session_state > runtime yaml > False)。
+runtime:
+  # 是否在 autopick path 默认开 per-tensor MemoryObject lifecycle (BBBB 修后,
+  # ZeRO-2/3 grad shard 正确, lifecycle 路径不再 grad 累爆 → autopick 全 sweep
+  # 用 lifecycle 物理真实建模 (跟 PyTorch FSDP profiler 粒度一致), 而不是
+  # aggregate-bytes 简化路径)。 用户在 timeline 单页 toggle 仍能 opt-out。
+  enable_memory_lifecycle_in_autopick: true
+
+# ─── Memory-driven 组合 escalation (**PP 修 2026-05-27: deprecated**) ───
+# **历史**: 之前给 `recompute: ['heuristic']` 用, autopick_best 按这个 pair-list
+# 顺序找首个 memory-safe 组合。 用户洞察: heuristic 不是 max-MFU 搜索, 实际
+# winner 经常不是最优 → OO 修让 heuristic 退化成 cartesian 枚举 → PP 修干脆
+# 把 default 改成显式 enum [none, selective, sublayer] × [false, true], 不再
+# 用 heuristic 概念。
+# **现状**: 此 section 仅给后向兼容老 yaml 文件 (用户自己写 `recompute: ['heuristic']`)
+# 用, autopick_best strategy_search.py heuristic 分支仍可读, 但默认路径走显式 enum。
+# **W 修 (2026-05)**: combinations 不含 'full' (HFU +33% 让 perf 过悲观)。
+memory_escalation:
+  combinations:
+    - {recompute: "none",      offload: false}
+    - {recompute: "selective", offload: false}
+    - {recompute: "sublayer",  offload: false}
+    - {recompute: "selective", offload: true}
+    - {recompute: "sublayer",  offload: true}

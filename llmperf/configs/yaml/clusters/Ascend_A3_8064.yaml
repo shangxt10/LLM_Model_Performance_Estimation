@@ -1,0 +1,44 @@
+name: Ascend_A3_8064
+description: 昇腾 A3 多 SuperPoD 集群：21 个 384-die SuperPoD，跨 SuperPoD RoCE 互联
+cluster_type: traditional_cluster
+nodes:
+- gpus_per_node: 192
+  gpu_type: Ascend_A3
+  intra_node_topology: ub_mesh
+  intra_node_bandwidth: 192000000000.0
+  intra_node_latency: 3.0e-06
+  uplinks_per_node: 192
+  uplink_bandwidth_per_nic: 25000000000.0
+  gpu_specs_ref: Ascend_A3_die
+inter_node_connect: roce
+inter_node_bandwidth: 25000000000.0
+inter_node_latency: 5.0e-06
+supports_in_network_reduce: false
+num_nodes: 21
+total_gpus: 4032
+logical_as_single: false
+topology_tiers:
+- name: intra_package
+  domain_size: 2
+  bandwidth: 200000000000.0
+  latency: 5.0e-07
+  supports_in_network_reduce: false
+  technology: serdes
+  bw_utilization: 0.85
+- name: intra_superpod
+  domain_size: 384
+  bandwidth: 192000000000.0
+  latency: 3.0e-06
+  supports_in_network_reduce: false
+  technology: unifiedbus_v1
+  bw_utilization: 0.65
+- name: inter_superpod
+  domain_size: 8064
+  bandwidth: 25000000000.0
+  latency: 5.0e-06
+  supports_in_network_reduce: false
+  technology: roce
+  bw_utilization: 0.7
+confidence:
+  '*': medium
+  intra_package: low

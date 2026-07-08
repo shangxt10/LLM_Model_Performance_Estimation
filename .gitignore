@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# uv / venv
+.venv/
+.python-version
+uv.lock
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project artifacts
+outputs/
+output/
+*.log
+
+# build artifacts
+dist/
+build/
+*.egg-info/
+.claude/
+
+# ─── 保密配置 secret/ 目录 (2026-05) ─────────────────────────────────────
+# 内部未公开硬件 / 模型规格放各 yaml 目录的 `secret/` 子目录, 不入 git
+# (.gitignore 自身入 git, 不暴露具体硬件名)。 持有方在本地 clone 后从内部
+# 渠道拿 yaml 文件放对应 secret/ 即可使用; loader 自动扫 secret/ 子目录
+# (`_yaml_loader._yaml_dirs`)。 secret/ 不存在时 clone 用户照常使用其它
+# 公开 yaml, dashboard 不破。
+llmperf/configs/yaml/clusters/secret/
+llmperf/configs/yaml/gpu_specs/secret/
+llmperf/configs/yaml/models/secret/
+# 保密硬件相关测试用例放 tests/unit/secret/, 测试文件名 / parametrize value
+# 不暴露具体硬件名 (公开 test 文件不引用任何保密 cluster 名)。
+tests/unit/secret/

@@ -1,0 +1,12 @@
+name: Ascend_950DT
+fp4_tflops: 1728.0
+fp8_tflops: 864.0
+fp16_tflops: 432.0
+fp32_tflops: 27.0
+bf16_vector_tflops: 54.0
+memory_bandwidth: 4000000000000.0
+memory_capacity: 96000000000.0
+launch_overhead: 6.0e-06
+pcie_bandwidth: 64000000000.0
+dies_per_package: 1
+intra_package_link: null

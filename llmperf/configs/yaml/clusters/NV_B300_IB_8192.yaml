@@ -1,0 +1,50 @@
+name: NV_B300_IB_8192
+description: B300 (Blackwell Ultra) 大集群：1024 个 HGX B300 服务器 × 8 卡 = 8192 卡，节点内 NVLink
+  5 + NVSwitch（1.8 TB/s bidir per GPU），节点间 Quantum-X800 IB + ConnectX-8（800 Gbps per
+  GPU）。用于跟 H800 / Atlas_950 / Atlas_960 同 8192 卡规模对比 V4-Pro 训练。
+cluster_type: traditional_cluster
+nodes:
+- gpus_per_node: 8
+  gpu_type: B300
+  intra_node_topology: nvlink_switch
+  intra_node_bandwidth: 900000000000.0
+  intra_node_latency: 1.2e-06
+  uplinks_per_node: 8
+  uplink_bandwidth_per_nic: 100000000000.0
+  gpu_specs_ref: B300_SXM
+inter_node_connect: infiniband
+inter_node_bandwidth: 100000000000.0
+inter_node_latency: 4.0e-06
+supports_in_network_reduce: true
+num_nodes: 1024
+total_gpus: 8192
+logical_as_single: false
+# **(2026-05-29) host_memory 从 GPUSpec 移到 cluster**: B300 + Grace CPU 高 host
+# 配比 384 GB/GPU (其余集群默认 192 GB, 见 ClusterConfig.host_memory_per_gpu_bytes)。
+host_memory_per_gpu_bytes: 412316860416  # 384 GiB
+# **FF 修 (2026-05)**: 显式 topology_tiers + bw_utilization=0.85 (vs auto-derive
+# default 0.80 NVLink / 0.70 IB)。 NCCL single-op ~85% efficiency, 跟 Atlas
+# intra_package serdes 同档 (0.85)。
+topology_tiers:
+- name: intra_node
+  domain_size: 8
+  bandwidth: 900000000000.0
+  latency: 1.2e-06
+  supports_in_network_reduce: true
+  technology: nvlink_switch
+  bw_utilization: 0.85
+- name: inter_node
+  domain_size: 8192
+  bandwidth: 100000000000.0
+  latency: 4.0e-06
+  supports_in_network_reduce: true
+  technology: infiniband
+  bw_utilization: 0.85
+confidence:
+  '*': medium
+  fp4_tflops: high
+  fp8_tflops: high
+  memory_bandwidth: high
+  memory_capacity: high
+  intra_node_bandwidth: high
+  inter_node_bandwidth: medium

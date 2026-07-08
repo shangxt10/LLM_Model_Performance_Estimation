@@ -1,0 +1,20 @@
+# DeepSeek-V3 在 21 个 A3 SuperPoD = 8064 die 集群上的 BF16 训练
+# A3 无 FP8 → 自动 fallback bf16。每 SuperPoD 384 die，21 个 SuperPoD 经 RoCE 互联
+model: DeepSeekV3-BF16
+cluster: Ascend_A3_8064
+
+strategy:
+  # 8064 = 2^7 × 3^2 × 7。tp=8 × pp=14 × dp=72 = 8064，ep=8 整除 dp=72。
+  # ZeRO-2 + recompute=full 加大显存切分以适应 A3 die 64 GB 容量。
+  attn_dp: 72
+  tp: 8
+  pp: 14
+  ep: 8
+  sp: 1
+  zero_stage: 2
+  recompute: full           # A3 die 64 GB 紧，全重计算腾激活空间
+  amp_dtype: bf16           # A3 无 FP8
+  pp_schedule: dualpipe
+  micro_batch: 1
+  num_microbatches: 28
+  seq_len: 4096

@@ -1,0 +1,74 @@
+# DeepSeek-V3-BF16 在 A5 多 SuperPoD（8192 die）上的 BF16 训练 —— **auto-pick best**
+#
+# 模型：DeepSeekV3-BF16（不开 FP8 低精度的对照组）。如想跑 paper 一致的
+# FP8 mixed-precision，用 `deepseekv3_atlas950_8192_paper.yaml`。
+#
+# 集群：Ascend_950DT_8192 = 8 个 1024-die SuperPoD，跨 SuperPoD RoCE 50 GB/s/die，
+#   per-die 算力 432 TFLOPS cube BF16 / HBM 96 GB / HBM 4 TB/s。
+#
+# ─────────────────────── 当前策略 by `auto_pick_best` ───────────────────────
+# 用 `python -c "from llmperf.core.strategy_search import auto_pick_best; ..."`
+# 在 pp × zero × recompute × tp × mbs × offload 全维 sweep 选出来的最优解。
+#
+# 关键发现：**pp=1 + zero=3 + recompute=none** 大幅优于历史 tp=1 pp=8 ep=64 z=2 sublayer。
+#   - pp=1：消掉 pipeline bubble（8 stage 1F1B bubble ≈ 1/8，DualPipe 才能压到 ~0）
+#   - zero=3 + HSDP(g=64)：param/grad/optim 全 shard 到 8192 ranks，相比 z=2 释放
+#     ~10GB activation 余量；HSDP intra-group=64 跑 FSDP（NVLink/UB 域内），
+#     cross-group 跑 DDP（RoCE 域间慢），避免 z=3 全员 RoCE all-gather 的灾难。
+#   - recompute=none：在 FA 假设下 selective ≡ none（Megatron 的 "selective" 是
+#     drop attention scores 重算，但 FA 本来就不 materialize scores → factor=0）。
+#     这里严格写 none 避免歧义。比 sublayer 少 5% extra fwd 算力，且 attn_dp=8192
+#     时 activation 切到极薄不需要 sublayer 节省。
+#   - ep=256 = num_routed_experts：1 expert/rank，最小化 a2a 通信量（每 rank
+#     只跟自己 expert 的 token 来往，无 expert 内通信）。
+#   - micro_batch=1：mbs=2 已经 OOM（141 GB > 96 GB capacity），mbs=1 卡极限。
+#   - num_microbatches=1：pp=1 时 1F1B 退化，1 个 microbatch 就是 1 iter；
+#     如要 grad accumulation 增大 gbs，把这个值调成 2/4/8（线性增 iter_time，
+#     MFU 微涨到 ~68.5%）。
+#
+# 关键指标（seq=4096, mb=1, num_mb=1, gbs=8192 samples = 33.6M tokens）：
+#   - MFU_bf16  = **59.75%**（auto_pick_best G5 sweep 选 ep=128; vs 历史 ep=256 的 59.55%）
+#   - iter_time = 4214 ms
+#   - memory    = 72.0 GB / 96 GB per die
+#
+# **关于 a2a overlap 的物理校准**（2026-05 改动）：
+#   旧版 simulator 用 hardcode `ep_a2a overlap = 0.80`（DSV3 paper §3.4 H800
+#   DualPipe + shared-expert 实测数）。但本配置是 **1F1B + pp=1 + nmb=1**，没有
+#   DualPipe 的双向 multi-mb 并发，所以 0.80 是过度乐观。
+#   新版严格物理推导：
+#     - dispatch a2a: hide = shared_expert_dur / dispatch_dur ≈ 0.89/3.08 = 43%
+#     - combine  a2a: hide = 0（single-mb 模式下无并行 compute 可藏）
+#   平均 hide ≈ 21.6%，让 MFU 从虚高 67.79% 回落到真实 59.40%。
+#   要把 MFU 拉回 ~70%，需要切到 **pp=2/4 + DualPipe + nmb>=8**（实验显示
+#   pp=2 DualPipe nmb=8 → 70.84% MFU）。这是后续 auto_pick 优化的方向。
+#
+# 反例（**不要这样配**，记在 doc/overview/assumptions.md anti-pattern 段）：
+#   - tp=8 pp=8 ep=64 attn_dp=128 z=1: MFU ~44%（被 per-layer TP-AR 拖累）
+#   - tp=1 pp=8 ep=64 attn_dp=1024 z=2 sublayer: MFU 54.79%（pipeline bubble 大）
+model: DeepSeekV3-BF16
+cluster: Ascend_950DT_8192
+
+strategy:
+  # ── parallelism dims ──
+  attn_dp: 8192              # 全部 8192 die 跑 DP（pp=1 + tp=1 释放所有 die 给 attn_dp）
+  tp: 1                      # MLA 不需要 TP（KV 已 low-rank 压缩，TP 切 head 收益微乎其微）
+  pp: 1                      # 消掉 pipeline bubble；zero-3 + HSDP 顶住显存压力
+  ep: 128                    # 2 experts/rank。auto_pick_best G5 sweep 发现 ep=128 比
+                             # ep=256 (1 expert/rank) MFU 高 0.2pp——ep=128 的 a2a 流量
+                             # 是 ep=256 的 1/2（fewer ranks 间通信），抵消 expert
+                             # intra-rank 串行多 1 个的代价
+  sp: 1                      # seq=4096 不需要 SP（SP_SEQ_BASE=4096 阈值刚好）
+
+  # ── memory / precision ──
+  zero_stage: 3              # param/grad/optim 全 shard
+  hsdp_group_size: 64        # FSDP intra-group=64（SuperPoD 域内 UB 800 GB/s），
+                             # DDP cross-group=128 组（域间 RoCE 50 GB/s 慢）。
+                             # 避免 z=3 全员 RoCE all-gather 的灾难。
+  recompute: none            # FA 假设下 selective ≡ none，严格用 none 表达"不重算"
+  amp_dtype: bf16            # 跟 model.paper_amp_dtype=bf16 一致（对照组）
+
+  # ── pipeline / batching ──
+  pp_schedule: 1f1b          # pp=1 时退化为顺序执行；DualPipe 只对 pp>=2 有意义
+  micro_batch: 1             # mbs=2 OOM（141 GB > 96 GB）；mbs=1 卡极限
+  num_microbatches: 1        # pp=1 时这是 grad-accum 倍数；调大可线性增 gbs
+  seq_len: 4096

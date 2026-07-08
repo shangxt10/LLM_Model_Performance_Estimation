@@ -1,0 +1,37 @@
+name: Ascend_950DT_1024
+description: 昇腾 950DT 1024 die SuperPoD：8 卡 fullmesh → 64 卡 switch → 1024 卡 superpod
+  switch（2:1 收敛）
+cluster_type: superpod
+nodes:
+- gpus_per_node: 1024
+  gpu_type: Ascend_950DT
+  intra_node_topology: ub_switch
+  intra_node_bandwidth: 200000000000.0
+  intra_node_latency: 2.1e-06
+  uplinks_per_node: 1024
+  uplink_bandwidth_per_nic: 50000000000.0
+  gpu_specs_ref: Ascend_950DT
+inter_node_connect: none
+inter_node_bandwidth: 50000000000.0
+inter_node_latency: 5.0e-06
+supports_in_network_reduce: true
+num_nodes: 1
+total_gpus: 1024
+logical_as_single: true
+topology_tiers:
+- name: switch_64
+  domain_size: 64
+  bandwidth: 400000000000.0
+  latency: 2.0e-06
+  supports_in_network_reduce: true
+  technology: ub_switch
+  bw_utilization: 0.7
+- name: superpod_1024
+  domain_size: 1024
+  bandwidth: 200000000000.0
+  latency: 2.1e-06
+  supports_in_network_reduce: true
+  technology: ub_switch
+  bw_utilization: 0.7
+confidence:
+  '*': high

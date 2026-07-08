@@ -1,0 +1,25 @@
+# Streamlit local dev config（项目级，跟 restart_dashboard.bat 配合用）
+#
+# 主要目的：加速首屏打开。
+#  - 关闭 usage stats 上报（每次启动会等 telemetry HTTP 请求 ~几百 ms）
+#  - 把 file watcher 类型设为 "poll"（Windows 上默认 "auto" 会用低效的
+#    watchdog，对大型 venv 目录全盘扫描）
+#  - 关闭欢迎邮件 prompt
+#  - dev console 静音
+
+[browser]
+gatherUsageStats = false
+
+[server]
+# 默认开 file watcher（dev hot-reload）。生产部署可改为 "none"（最快）。
+# "poll" 在 Windows 上比 "auto"（watchdog）扫盘小很多，适合 venv 文件多的场景。
+fileWatcherType = "poll"
+# 把欢迎邮件 prompt 关掉
+headless = true
+
+[runner]
+# 关掉 magic — `var` 单独一行不会被自动 echo 到 UI（轻微提速 + 安全）
+magicEnabled = false
+
+[logger]
+level = "warning"

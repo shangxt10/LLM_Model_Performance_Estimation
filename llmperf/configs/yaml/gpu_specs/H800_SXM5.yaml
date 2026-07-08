@@ -1,0 +1,12 @@
+name: H800_SXM5
+fp4_tflops: null
+fp8_tflops: 1979.0
+fp16_tflops: 989.0
+fp32_tflops: 67.0
+bf16_vector_tflops: null
+memory_bandwidth: 3350000000000.0
+memory_capacity: 80000000000.0
+launch_overhead: 4.0e-06
+pcie_bandwidth: 32000000000.0
+dies_per_package: 1
+intra_package_link: null

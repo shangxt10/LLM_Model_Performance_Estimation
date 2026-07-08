@@ -1,0 +1,24 @@
+# DeepSeek-V3-Paper 在 A5 多 SuperPoD（8192 die）上的 FP8 训练
+# 跟 DeepSeek V3 paper §3.3 一致：block_mxfp8 主 GEMM + BF16 其它 op。
+# 对照 `deepseekv3_atlas950_8192.yaml`（BF16 不开低精度的对照组）。
+#
+# FP8 mixed-precision 端到端加速比 ~1.4× over BF16（DSV3 paper §4 + TorchTitan
+# blog "+41% throughput" + NVIDIA TE 实测 1.4-1.6× 一致）。
+# A5 cube FP8 peak = 2× BF16 peak (864 vs 432 TFLOPS)，
+# 但 attention/norm/lm_head/router 仍 BF16 → 真实加速被 amdahl 限制。
+model: DeepSeekV3-Paper
+cluster: Ascend_950DT_8192
+
+strategy:
+  attn_dp: 1024              # 8192/(tp·pp·cp) = 8192/(1·8·1)
+  tp: 1                      # MLA 不需要 TP（KV 已 low-rank 压缩）
+  pp: 8                      # 8 个 SuperPoD 上 8 stage
+  ep: 64                     # 256 experts / 64 ranks = 4 experts/rank（兼顾负载均衡和 a2a 开销）
+  sp: 1
+  zero_stage: 2              # paper 用 z1；这里加 z2 分摊 grad，让 96GB HBM 更宽裕
+  recompute: sublayer        # DSV3 paper §3.5 sub-layer recompute
+  amp_dtype: fp8             # paper §3.3 block_mxfp8（op_model._amp_to_op_dtype 做 mixed-precision 路由）
+  pp_schedule: dualpipe
+  micro_batch: 1
+  num_microbatches: 32
+  seq_len: 4096

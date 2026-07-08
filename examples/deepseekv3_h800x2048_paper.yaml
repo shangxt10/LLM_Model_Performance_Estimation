@@ -1,0 +1,39 @@
+# DSV3 paper canonical 配置 — DeepSeek-V3-Paper on H800×2048
+#
+# Paper §3.3 的精确并行 + 精度配置：
+#   - **FP8 mixed-precision** (block_mxfp8 主 GEMM + BF16 attention/norm/lm_head/router)
+#   - PP=16 (DualPipe)
+#   - EP=64 (256 routed experts / 64 ranks = 4 experts/rank)
+#   - TP=1 (MLA + KV-LoRA 让 QKV 已小，避开 attention TP-AR)
+#   - DP=128 (跟 dp_data=2 × ep=64 等价)
+#   - ZeRO-1（paper §3.5 明文）
+#   - sub-layer recompute
+#
+# 显式写出每个 component 的 TP / EP，作为"paper preset 写法"参考。
+
+model: DeepSeekV3-Paper
+cluster: NV_H800_IB_2048
+
+strategy:
+  # 集群拓扑
+  attn_dp: 128
+  tp: 1
+  pp: 16
+  ep: 64
+  sp: 1
+
+  # Per-component 并行 (DSV3 paper：全部 = 1，跟 global tp 一致；ep 单独 64)
+  attn_tp: 1                # MLA 不切 TP
+  attn_sp: false            # tp=1 时 SP 无意义
+  moe_tp: 1                 # within-expert TP（DSV3 不切）
+  moe_ep: 64                # routed expert EP
+  moe_shared_tp: 1          # shared expert 不切（跟 ep ranks 共享时 replicated）
+  dense_ffn_tp: 1           # 前 3 层 dense FFN 不切
+
+  zero_stage: 1             # paper §3.5 明文用 ZeRO-1（仅 optimizer state 分片）
+  recompute: sublayer       # paper §3.5 sub-layer recompute
+  amp_dtype: fp8            # paper §3.3：block_mxfp8 主 GEMM + BF16 其它（op_model 自动路由）
+  pp_schedule: dualpipe     # paper §3.4 DualPipe + B/W stuffing
+  micro_batch: 1
+  num_microbatches: 32
+  seq_len: 4096

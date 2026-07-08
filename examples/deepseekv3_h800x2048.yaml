@@ -1,0 +1,22 @@
+# M2 final golden: DeepSeek V3 on H800×2048 (DeepSeek paper actual cluster)
+# Paper-reported MFU on this exact setup: ~33-34% FP8.
+#
+# Strategy from the paper: pp=16, ep=64, dp=128, tp=1 → 128×1×16 = 2048 dies.
+# DualPipe schedule (M2). For M1 smoke we use 1F1B as a placeholder.
+
+model: DeepSeekV3-BF16
+cluster: NV_H800_IB_2048
+
+strategy:
+  attn_dp: 128
+  tp: 1
+  pp: 16
+  ep: 64
+  sp: 1
+  zero_stage: 1              # paper §3.5 明文用 ZeRO-1（仅 optim state 分片）
+  recompute: sublayer        # paper §3.5: re-RMSNorm + re-preMoE + re-MoEGate
+  amp_dtype: bf16            # 全量训练锁 BF16；FP8 建模待校准
+  pp_schedule: dualpipe       # M2: DualPipe per design comm_model.md §6.5
+  micro_batch: 1
+  num_microbatches: 32
+  seq_len: 4096

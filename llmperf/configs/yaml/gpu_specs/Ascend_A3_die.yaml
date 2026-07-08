@@ -1,0 +1,15 @@
+name: Ascend_A3_die
+fp4_tflops: null
+fp8_tflops: null
+fp16_tflops: 352.0
+fp32_tflops: 9.5
+bf16_vector_tflops: 19.0
+memory_bandwidth: 1600000000000.0
+memory_capacity: 64000000000.0
+launch_overhead: 6.0e-06
+pcie_bandwidth: 32000000000.0
+dies_per_package: 2
+intra_package_link:
+  bandwidth: 200000000000.0
+  latency: 5.0e-07
+  tech: serdes

@@ -1,0 +1,39 @@
+name: NV_H800_IB_2048
+description: DeepSeek V3 训练集群：256 节点 × 8 H800，节点内 NVLink 400 GB/s，节点间 IB NDR
+cluster_type: traditional_cluster
+nodes:
+- gpus_per_node: 8
+  gpu_type: H800_SXM5
+  intra_node_topology: nvlink_mesh
+  intra_node_bandwidth: 400000000000.0
+  intra_node_latency: 1.5e-06
+  uplinks_per_node: 8
+  uplink_bandwidth_per_nic: 50000000000.0
+  gpu_specs_ref: H800_SXM5
+inter_node_connect: infiniband
+inter_node_bandwidth: 50000000000.0
+inter_node_latency: 5.0e-06
+supports_in_network_reduce: true
+num_nodes: 256
+total_gpus: 2048
+logical_as_single: false
+# **FF 修 (2026-05)**: 显式 topology_tiers + bw_utilization=0.85 (vs auto-derive
+# default 0.80 NVLink / 0.70 IB)。 NCCL single-op ~85% efficiency, 跟 Atlas
+# intra_package serdes 同档 (0.85)。
+topology_tiers:
+- name: intra_node
+  domain_size: 8
+  bandwidth: 400000000000.0
+  latency: 1.5e-06
+  supports_in_network_reduce: true
+  technology: nvlink_mesh
+  bw_utilization: 0.85
+- name: inter_node
+  domain_size: 2048
+  bandwidth: 50000000000.0
+  latency: 5.0e-06
+  supports_in_network_reduce: true
+  technology: infiniband
+  bw_utilization: 0.85
+confidence:
+  '*': high

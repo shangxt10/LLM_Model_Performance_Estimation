@@ -1,0 +1,141 @@
+name: DeepSeekV4-Flash-Paper
+attn_type: csa_hca
+hidden_size: 4096
+num_layers: 43
+num_attention_heads: 64
+vocab_size: 129280
+max_seq_len: 1048576
+normalization: RMSNorm
+activation: SwiGLU
+tie_word_embeddings: false
+num_kv_heads: 1
+q_lora_rank: 1024
+kv_lora_rank: null
+qk_nope_head_dim: null
+qk_rope_head_dim: 64
+v_head_dim: null
+dsa: null
+csa_hca:
+  csa_compress_m: 4
+  hca_compress_m: 128
+  index_n_heads: 64
+  index_head_dim: 128
+  index_topk: 512
+  sliding_window: 128
+compress_ratios:
+- 0
+- 0
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 128
+- 4
+- 0
+o_lora_rank: 1024
+hc_mult: 4
+hc_sinkhorn_iters: 20
+expert_qat_dtype: fp4
+indexer_qat_dtype: fp4
+optimizer: muon_hybrid
+routed_scaling_factor: 1.5
+sliding_window: 128
+attn_layer_pattern: null
+chunk_size: null
+ffn_hidden_size: 14336
+is_moe_per_layer:
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+- true
+num_routed_experts: 256
+num_shared_experts: 1
+top_k: 6
+moe_intermediate_size: 2048
+capacity_factor: 1.0
+balancing_strategy: noaux_tc
+moe_imbalance: 0.2
+mtp_modules: 1
+fp8_native: true
+fp8_scaling_mode: block_mxfp8
+paper_amp_dtype: fp8
+confidence:
+  '*': high
+  csa_hca: medium
+  compress_ratios: high
+  optimizer: high
+  expert_qat_dtype: high
