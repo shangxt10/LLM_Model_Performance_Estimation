@@ -50,6 +50,8 @@ class MetricSummary:
 
 def _peak_flops_per_gpu(cluster: ClusterConfig, dtype: str) -> float:
     spec = cluster.nodes[0].gpu_specs
+    if dtype == "fp4" and spec.fp4_tflops is not None:
+        return spec.fp4_tflops * 1e12
     if dtype == "fp8" and spec.fp8_tflops is not None:
         return spec.fp8_tflops * 1e12
     if dtype in ("bf16", "fp16"):

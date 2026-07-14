@@ -59,6 +59,24 @@ def _layer_idx_from_name(name: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _scale_estimate(est, factor: float):
+    """Scale an OpEstimate for analytical knobs such as KV Mirror."""
+    if factor >= 0.999999:
+        return est
+    factor = max(0.0, float(factor))
+    shape = dict(est.shape or {})
+    shape["scale_factor"] = factor
+    return dc_replace(
+        est,
+        flops=est.flops * factor,
+        mem_bytes=est.mem_bytes * factor,
+        duration=est.duration * factor,
+        mem_read_bytes=est.mem_read_bytes * factor,
+        mem_write_bytes=est.mem_write_bytes * factor,
+        shape=shape,
+    )
+
+
 # 每 recompute_mode 复算哪些 op_class
 # 物理含义:
 #   - none:        无重计算 (用 activation 全存)
@@ -1157,9 +1175,9 @@ def _build_gqa_dense_graph(
                 )
 
     # Optimizer (per local shard)
-    from llmperf.models.memory_model import _count_params
+    from llmperf.models.memory_model import _count_optimizer_params
 
-    total_params = _count_params(model)
+    total_params = _count_optimizer_params(model)
     if strategy.zero_stage == 0:
         local_params = total_params / strategy.tp
     else:
@@ -2017,9 +2035,9 @@ def _build_mla_moe_graph(
     _emit_inter_layer_bwd_deps(nodes)   # RR-A: 强制 88 layer 反向串行
 
     # Optimizer
-    from llmperf.models.memory_model import _count_params, _count_params_expert
+    from llmperf.models.memory_model import _count_optimizer_params, _count_params_expert
 
-    total = _count_params(model)
+    total = _count_optimizer_params(model)
     if strategy.zero_stage == 0:
         local_params = total / strategy.tp
     else:
@@ -2113,6 +2131,8 @@ def _build_csa_hca_graph(
     head_dim = model.head_dim  # V4: 512 from property
     q_lora_rank = model.q_lora_rank or 1536
     o_lora_rank = model.o_lora_rank or q_lora_rank
+    kv_mirror_factor = 1.0 - float(getattr(model, "kv_mirror_reuse_ratio", 0.0))
+    kv_mirror_factor = min(1.0, max(0.0, kv_mirror_factor))
 
     nodes: list[ComputeNode] = []
     layer_start, layer_end = _layer_range_for_stage(model.num_layers, pp, stage_idx)
@@ -2187,12 +2207,14 @@ def _build_csa_hca_graph(
             kv_gemm_labels = ["W_KV", "W_Z"]
         for kv_lbl in kv_gemm_labels:
             add(f"L{layer_idx}/csa_hca_kv_{kv_lbl}_fwd",
-                op.gemm(BS, c, d, dtype),
+                _scale_estimate(op.gemm(BS, c, d, dtype), kv_mirror_factor),
                 replication=attn_repl)
         # softmax + Hadamard combine：vector op，flops 小（B·S·c·2 量级）
         n_compressed_tokens = max(1, S // kv_compress_m)
         add(f"L{layer_idx}/csa_hca_kv_compress_combine_fwd",
-            op.swiglu(B, n_compressed_tokens, c, dtype),
+            _scale_estimate(
+                op.swiglu(B, n_compressed_tokens, c, dtype), kv_mirror_factor,
+            ),
             replication=attn_repl)
 
         if ratio == csa_m:
@@ -2200,10 +2222,15 @@ def _build_csa_hca_graph(
             # Step 1. Indexer K compression (4 gemms, output c_I, single MQA-style key)
             for kI_lbl in ("W_aKI", "W_bKI", "W_aZI", "W_bZI"):
                 add(f"L{layer_idx}/csa_indexer_kv_{kI_lbl}_fwd",
-                    op.gemm(BS, c_I, d, dtype),
+                    _scale_estimate(
+                        op.gemm(BS, c_I, d, dtype), kv_mirror_factor,
+                    ),
                     replication=attn_repl)
             add(f"L{layer_idx}/csa_indexer_kv_combine_fwd",
-                op.swiglu(B, n_compressed_tokens, c_I, dtype),
+                _scale_estimate(
+                    op.swiglu(B, n_compressed_tokens, c_I, dtype),
+                    kv_mirror_factor,
+                ),
                 replication=attn_repl)
             # Step 2. Indexer Q up：q^I = c^Q · W^IUQ ∈ R^{n × c_I·n_h^I}
             # 输入是 d_c（共享 c^Q），不是 d（之前 bug：input=d 多算 d/d_c≈4.7×）
@@ -2219,9 +2246,12 @@ def _build_csa_hca_graph(
             # 用 flash_attn_asymmetric score_only=True：只算 Q·K^T phase，不含 V
             # kv_seq = S / m = compressed block count
             add(f"L{layer_idx}/csa_indexer_score_fwd",
-                op.flash_attn_asymmetric(
-                    B, n_h_I, S, n_compressed_tokens, c_I,
-                    causal=True, score_only=True, is_mqa=True, dtype=dtype,
+                _scale_estimate(
+                    op.flash_attn_asymmetric(
+                        B, n_h_I, S, n_compressed_tokens, c_I,
+                        causal=True, score_only=True, is_mqa=True, dtype=dtype,
+                    ),
+                    kv_mirror_factor,
                 ),
                 replication=attn_repl)
             # Step 5. Q up-projection for main attention: q = c^Q · W^UQ ∈ R^{n × c·n_h}
@@ -2259,7 +2289,7 @@ def _build_csa_hca_graph(
         # 单 MQA 头 K/V (output 2c)，全 S tokens 都 proj（实际只用 recent n_win，但 proj 算全量）
         # 这里 K/V 合并到一个 gemm 输出 2c
         add(f"L{layer_idx}/sliding_window_kv_proj_fwd",
-            op.gemm(BS, 2 * c, d, dtype),
+            _scale_estimate(op.gemm(BS, 2 * c, d, dtype), kv_mirror_factor),
             replication=attn_repl)
 
         # ─── Output projection (grouped, 2-gemm 简化形式) ───
@@ -2479,8 +2509,8 @@ def _build_csa_hca_graph(
     # Optimizer — V4 默认 optimizer="muon_hybrid"：≥2D 矩阵走 Muon (cube, NS iter,
     # state=0)，≤1D (norm/bias) 走 AdamW (vector, m+v IO)。_emit_optimizer_step
     # 按 model.optimizer 字段路由。memory_model 也已正确算 Muon 的 0-byte state。
-    from llmperf.models.memory_model import _count_params, _count_params_expert
-    total = _count_params(model)
+    from llmperf.models.memory_model import _count_optimizer_params, _count_params_expert
+    total = _count_optimizer_params(model)
     if strategy.zero_stage == 0:
         local_params = total / strategy.tp
     else:

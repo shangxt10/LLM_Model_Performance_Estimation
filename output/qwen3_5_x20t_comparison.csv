@@ -1,0 +1,63 @@
+Category,Parameter,Qwen3.5-0.8B,Qwen3.5-2B,Qwen3.5-4B,Qwen3.5-9B,Qwen3.5-27B,Qwen3.5-35B-A3B,Qwen3.5-122B-A10B,Qwen3.5-397B-A17B,Qwen3.5-X-20T-v1,Qwen3.5-X-20T-v2,Qwen3.5-X-20T-v3,Notes
+Architecture,Model family,qwen3_5 dense,qwen3_5 dense,qwen3_5 dense,qwen3_5 dense,qwen3_5 dense,qwen3_5_moe,qwen3_5_moe,qwen3_5_moe,qwen3_5_moe,qwen3_5_moe,qwen3_5_moe + Engram,"Public rows use Qwen Hugging Face configs; X-series are speculative 20T designs."
+Architecture,Design direction,Official small dense,Official dense,Official dense,Official dense,Official dense,Official MoE,Official MoE,Official largest MoE,Sparse compute efficient pure MoE,Capability-oriented scaled MoE,MoE + Engram/conditional memory,
+Architecture,Total parameters,0.8B,2B,4B,9B,27B,35B,122B,397B,19.99T,19.99T,20.00T,"Public totals follow model names; X totals are simplified estimates."
+Architecture,Activated parameters per token,0.8B,2B,4B,9B,27B,3B,10B,17B,282B,465B,274B,"Public MoE active params follow model names A3B/A10B/A17B; dense active equals total."
+Architecture,Active ratio,100%,100%,100%,100%,100%,8.57%,8.20%,4.28%,1.41%,2.33%,1.37%,"X-series satisfy active/total >= 1%."
+Architecture,Text hidden size / hidden_size,1024,2048,2560,4096,5120,2048,3072,4096,12288,12288,12288,
+Architecture,Text layers / num_hidden_layers,24,24,32,32,64,40,48,60,96,120,120,
+Architecture,Context length / max_position_embeddings,262144,262144,262144,262144,262144,262144,262144,262144,262144,262144,262144,
+Architecture,Dtype,bfloat16,bfloat16,bfloat16,bfloat16,bfloat16,bfloat16,bfloat16,bfloat16,bfloat16 / low-bit candidate,bfloat16 / low-bit candidate,bfloat16 / low-bit candidate,"Config dtype is BF16; 20T training could evaluate FP8/FP4 variants separately."
+Architecture,Activation / hidden_act,silu,silu,silu,silu,silu,silu,silu,silu,silu,silu,silu,
+Architecture,RMSNorm eps,1e-6,1e-6,1e-6,1e-6,1e-6,1e-6,1e-6,1e-6,1e-6,1e-6,1e-6,
+Architecture,MTP hidden layers,1,1,1,1,1,1,1,1,1,1,1,
+Architecture,Tie word embeddings,true,true,true,false,false,false,false,false,false,false,false,
+Architecture,Vocab size,248320,248320,248320,248320,248320,248320,248320,248320,248320,248320,248320,
+MoE,MoE enabled,no,no,no,no,no,yes,yes,yes,yes,yes,yes,
+MoE,Routed experts / num_experts,N/A,N/A,N/A,N/A,N/A,256,256,512,2048,2048,1536,"X-series keep experts <= 2048."
+MoE,Activated routed experts / num_experts_per_tok,N/A,N/A,N/A,N/A,N/A,8,8,10,24,42,22,
+MoE,MoE intermediate size / moe_intermediate_size,N/A,N/A,N/A,N/A,N/A,512,1024,1024,2752,2200,2240,
+MoE,Shared expert intermediate size,N/A,N/A,N/A,N/A,N/A,512,1024,1024,2752,2200,2240,
+MoE,Dense FFN intermediate size / intermediate_size,3584,6144,9216,12288,17408,N/A,N/A,N/A,N/A,N/A,N/A,
+MoE,Router aux loss coef,N/A,N/A,N/A,N/A,N/A,0.001,0.001,0.001,0.001,0.001,0.001,
+MoE,Estimated MoE params,N/A,N/A,N/A,N/A,N/A,~32.2B,~115.9B,~386.5B,~19.96T,~19.94T,~15.23T,"Estimate: L * (E * 3*d*m + 3*d*shared_m)."
+Attention,Attention pattern,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,3 linear + 1 full,"Configs use linear_attention,linear_attention,linear_attention,full_attention repeated."
+Attention,Full attention interval,4,4,4,4,4,4,4,4,4,4,4,
+Attention,Attention heads / num_attention_heads,8,8,16,16,24,16,32,32,48,48,48,
+Attention,Head dim / head_dim,256,256,256,256,256,256,256,256,256,256,256,
+Attention,KV heads / num_key_value_heads,2,2,4,4,4,2,2,2,2,2,2,
+Attention,Attention output gate,true,true,true,true,true,true,true,true,true,true,true,
+Attention,Linear conv kernel dim,4,4,4,4,4,4,4,4,4,4,4,
+Attention,Linear key heads,16,16,16,16,16,16,16,16,16,16,16,
+Attention,Linear key head dim,128,128,128,128,128,128,128,128,128,128,128,
+Attention,Linear value heads,16,16,32,32,48,32,64,64,64,64,64,
+Attention,Linear value head dim,128,128,128,128,128,128,128,128,128,128,128,
+Attention,Attention bias,false,false,false,false,false,false,false,false,false,false,false,
+Attention,Attention dropout,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+Attention,Mamba/SSM dtype,float32,float32,float32,float32,float32,float32,float32,float32,float32,float32,float32,
+Attention,RoPE type,default,default,default,default,default,default,default,default,default,default,default,
+Attention,RoPE theta,10000000,10000000,10000000,10000000,10000000,10000000,10000000,10000000,10000000,10000000,10000000,
+Attention,Partial rotary factor,0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,
+Attention,mRoPE interleaved,true,true,true,true,true,true,true,true,true,true,true,
+Attention,mRoPE section,"[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]","[11,11,10]",
+Embedding,Token embedding params,~254M,~509M,~636M,~1.017B,~1.271B,~509M,~763M,~1.017B,~3.052B,~3.052B,~3.052B,"vocab_size * hidden_size."
+Embedding,LM head params,0 tied,0 tied,0 tied,~1.017B,~1.271B,~509M,~763M,~1.017B,~3.052B,~3.052B,~3.052B,"Assumes X-series uses untied LM head like large public models."
+Router,Router input dim,N/A,N/A,N/A,N/A,N/A,2048,3072,4096,12288,12288,12288,
+Router,Router output dim,N/A,N/A,N/A,N/A,N/A,256,256,512,2048,2048,1536,
+Router,Router selection,N/A,N/A,N/A,N/A,N/A,top-8,top-8,top-10,top-24,top-42,top-22,
+Router,Router params estimate,N/A,N/A,N/A,N/A,N/A,~21M,~38M,~126M,~2.416B,~3.020B,~2.265B,"Estimate: layers * hidden_size * routed_experts."
+Vision,Vision depth,12,24,24,27,27,27,27,27,27,27,27,"X-series assumes the largest public Qwen3.5 vision stack."
+Vision,Vision hidden size,768,1024,1024,1152,1152,1152,1152,1152,1152,1152,1152,
+Vision,Vision intermediate size,3072,4096,4096,4304,4304,4304,4304,4304,4304,4304,4304,
+Vision,Vision heads,12,16,16,16,16,16,16,16,16,16,16,
+Vision,Vision output hidden size,1024,2048,2560,4096,5120,2048,3072,4096,12288,12288,12288,
+Vision,Patch size,16,16,16,16,16,16,16,16,16,16,16,
+Vision,Spatial merge size,2,2,2,2,2,2,2,2,2,2,2,
+Vision,Temporal patch size,2,2,2,2,2,2,2,2,2,2,2,
+Engram,Engram module,not used,not used,not used,not used,not used,not used,not used,not used,not used,not used,used,
+Engram,Engram total params,0,0,0,0,0,0,0,0,0,0,~4.724T,
+Engram,Engram memory allocation ratio,0%,0%,0%,0%,0%,0%,0%,0%,0%,0%,~23.6%,
+Other,License,Apache-2.0,Apache-2.0,Apache-2.0,Apache-2.0,Apache-2.0,Apache-2.0,Apache-2.0,Apache-2.0,TBD,TBD,TBD,
+Other,Quantized variants omitted,"FP8/GPTQ exist for some models","FP8/GPTQ exist for some models","FP8/GPTQ exist for some models","FP8/GPTQ exist for some models","FP8/GPTQ exist for some models","FP8/GPTQ exist","FP8/GPTQ exist","FP8/GPTQ exist",N/A,N/A,N/A,"Quantized repos reuse architecture parameters, so they are not expanded as separate columns."
+Other,Simulator readiness,baseline data only,baseline data only,baseline data only,baseline data only,baseline data only,baseline data only,baseline data only,baseline data only,"Easy: pure Qwen3.5-style MoE","Easy: pure Qwen3.5-style MoE","Needs Engram memory and active-param modeling",
+Other,Main risk,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,"May under-activate capacity","Higher compute and EP pressure","Requires new Engram implementation and validation",

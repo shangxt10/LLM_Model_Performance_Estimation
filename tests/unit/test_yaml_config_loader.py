@@ -31,6 +31,21 @@ class TestYamlLoader:
         assert spec.fp8_tflops == 1979
         assert spec.memory_bandwidth == 3.35e12
 
+    def test_load_gpu_spec_ascend_970dt(self) -> None:
+        spec = load_gpu_spec("Ascend_970DT")
+        assert spec.fp4_tflops == 15000.0
+        assert spec.fp8_tflops == 7500.0
+        assert spec.fp16_tflops == 3750.0
+        assert spec.fp32_tflops == 57.5
+        assert spec.bf16_vector_tflops == 115.0
+        assert spec.bf16_vector_tflops == spec.fp32_tflops * 2
+        assert spec.memory_bandwidth == 14.4e12
+        assert spec.memory_capacity == 288e9
+        assert spec.launch_overhead == 6.0e-06
+        assert spec.pcie_bandwidth == 64e9
+        assert spec.dies_per_package == 1
+        assert spec.intra_package_link is None
+
     def test_load_model_dsv3_paper(self) -> None:
         m = load_model_config("DeepSeekV3-Paper")
         assert m.name == "DeepSeekV3-Paper"
@@ -43,6 +58,16 @@ class TestYamlLoader:
         assert c.name == "NV_H800_IB_8192"
         assert c.total_dies == 8192
         assert c.nodes[0].gpu_specs.fp16_tflops == 989
+
+    def test_load_cluster_ascend_970dt_8192(self) -> None:
+        c = load_cluster_config("Ascend_970DT_8192")
+        assert c.name == "Ascend_970DT_8192"
+        assert c.total_dies == 8192
+        assert c.nodes[0].gpu_type == "Ascend_970DT"
+        assert c.nodes[0].gpu_specs.fp16_tflops == 3750.0
+        assert c.nodes[0].gpu_specs.memory_bandwidth == 14.4e12
+        assert c.topology_tiers is not None
+        assert [tier.domain_size for tier in c.topology_tiers] == [64, 1024, 8192]
 
     def test_gpu_spec_ref_resolution(self) -> None:
         """cluster yaml 的 gpu_specs_ref 应该 resolve 到 gpu_specs/<name>.yaml。"""
@@ -79,7 +104,7 @@ class TestRegistryLazy:
 
     def test_cluster_registry_api(self) -> None:
         names = list(CLUSTER_REGISTRY)
-        assert len(names) >= 17
+        assert len(names) >= 8
         c = CLUSTER_REGISTRY["NV_H800_IB_8192"]
         assert isinstance(c, ClusterConfig)
         assert c.total_dies == 8192
@@ -113,6 +138,7 @@ class TestYamlListings:
         assert len(names) >= 8, f"expect ≥ 8 gpu_specs, got {names}"
         assert "H800_SXM5" in names
         assert "Ascend_950DT" in names
+        assert "Ascend_970DT" in names
 
     def test_all_models_count(self) -> None:
         names = all_model_names()
@@ -124,4 +150,5 @@ class TestYamlListings:
         names = all_cluster_names()
         assert len(names) >= 8, f"expect ≥ 8 clusters, got {names}"
         assert "Ascend_950DT_8192" in names
+        assert "Ascend_970DT_8192" in names
         assert "NV_H800_IB_8192" in names

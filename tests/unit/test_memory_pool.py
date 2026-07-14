@@ -295,7 +295,7 @@ class TestClusterHostMemory:
         from llmperf.configs.cluster_configs import CLUSTER_REGISTRY
         ascend = [
             n for n in CLUSTER_REGISTRY
-            if n.startswith(("Atlas_", "HWJ"))
+            if n.startswith(("Atlas_", "HWJ", "Ascend_"))
         ]
         assert ascend, "should have Ascend clusters in registry"
         for name in ascend:

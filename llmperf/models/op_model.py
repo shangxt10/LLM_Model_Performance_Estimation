@@ -350,6 +350,18 @@ _UTIL_TABLE: dict[tuple[str, str, str], float] = {
     ("flash_attn", "Ascend_960", "fp4"): 0.85,
     ("mla_attn", "Ascend_960", "*"): 0.85,
     ("lm_head", "Ascend_960", "*"): 0.95,
+    # Ascend 970DT: use the same realized kernel-util assumptions as the
+    # existing Ascend DT line unless calibrated measurements override them.
+    ("gemm", "Ascend_970DT", "bf16"): 0.95,
+    ("gemm", "Ascend_970DT", "fp16"): 0.95,
+    ("gemm", "Ascend_970DT", "fp8"): 0.95,
+    ("gemm", "Ascend_970DT", "fp4"): 0.95,
+    ("flash_attn", "Ascend_970DT", "bf16"): 0.85,
+    ("flash_attn", "Ascend_970DT", "fp16"): 0.85,
+    ("flash_attn", "Ascend_970DT", "fp8"): 0.85,
+    ("flash_attn", "Ascend_970DT", "fp4"): 0.85,
+    ("mla_attn", "Ascend_970DT", "*"): 0.85,
+    ("lm_head", "Ascend_970DT", "*"): 0.95,
     # ─── HWJ690 (user-confirmed：算子利用率 copy 950DT 同代际) ───
     # cube 0.95, FA 0.85；FAG bwd 0.6（同 950DT/PR/960，见 fag_util）。
     ("gemm", "HWJ690", "bf16"): 0.95,
@@ -432,6 +444,7 @@ def fag_util(gpu_type: str, dtype: str) -> float:
     is_ascend_bwd_slow = (
         gpu_type.startswith("Ascend_950")
         or gpu_type.startswith("Ascend_960")
+        or gpu_type.startswith("Ascend_970")
         or gpu_type == "HWJ690"
     )
     if is_ascend_bwd_slow:

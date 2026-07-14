@@ -77,6 +77,7 @@ class MemoryBreakdown:
     param_embed_lm_head_bytes: float = 0.0
     param_norm_bytes: float = 0.0           # rmsnorm gain/bias
     param_mtp_bytes: float = 0.0            # MTP heads (DSV3 §5；仅最后 stage)
+    param_engram_bytes: float = 0.0         # sparse Engram table shard
 
     # 按组件拆 activation（Σ ≈ activation_bytes）。Megatron Selective Activation
     # Recomputation 表 2：attn_per_layer ≈ B*S*d * (5 + 10/tp), ffn_per_layer
@@ -235,7 +236,7 @@ def _count_params(model: ModelConfig) -> int:
 
     embed = V * d
     lm_head = 0 if model.tie_word_embeddings else V * d
-    return total + embed + lm_head
+    return int(total + embed + lm_head + float(getattr(model, "engram_params", 0.0)))
 
 
 def _count_active_params(model: ModelConfig) -> int:
@@ -270,6 +271,15 @@ def _count_active_params(model: ModelConfig) -> int:
     embed = V * d
     lm_head = 0 if model.tie_word_embeddings else V * d
     return total + embed + lm_head
+
+
+def _count_optimizer_params(model: ModelConfig) -> int:
+    """Dense optimizer/grad-clip parameter count.
+
+    Engram is modeled as a sparse table: it contributes to total parameters and
+    persistent HBM, but not to full dense optimizer scans every iteration.
+    """
+    return int(_count_params(model) - float(getattr(model, "engram_params", 0.0)))
 
 
 # Backwards-compat alias used by tests / CLI
@@ -586,6 +596,13 @@ class MemoryModel:
             mtp_lmhead = n_mtp * V * d / global_tp         # 独立 lm_head
             mtp_count_local = mtp_attn + mtp_ffn + mtp_norm + mtp_lmhead
 
+        # Sparse Engram table: sharded across all dies and charged as
+        # persistent parameter storage, not dense optimizer/grad/master state.
+        engram_count_local = (
+            float(getattr(model, "engram_params", 0.0))
+            / max(float(self.cluster.total_dies), 1.0)
+        )
+
         base_local = (
             attn_count_local
             + dense_ffn_count_local
@@ -687,6 +704,9 @@ class MemoryModel:
             master_bytes += cnt * mf * _MASTER_BYTES_PER_PARAM
             comp_param_bytes[cname] = cnt * pf * dtype_per
 
+        engram_param_bytes = engram_count_local * amp_bytes
+        param_bytes += engram_param_bytes
+
         # ── 组件级 param 细分（per-stage 已经在上面 base_local 拆好了）─────
         param_attention_bytes   = comp_param_bytes["attention"]
         param_dense_ffn_bytes   = comp_param_bytes["dense_ffn"]
@@ -695,6 +715,7 @@ class MemoryModel:
         param_embed_lm_head_bytes = comp_param_bytes["embed_lm_head"]
         param_norm_bytes        = comp_param_bytes["norm"]
         param_mtp_bytes         = comp_param_bytes["mtp"]
+        param_engram_bytes      = engram_param_bytes
 
         # Legacy aliases for the rest of this function（activation 计算等仍用）
         dtype_bytes_legacy = amp_bytes
@@ -868,6 +889,7 @@ class MemoryModel:
             param_embed_lm_head_bytes=param_embed_lm_head_bytes,
             param_norm_bytes=param_norm_bytes,
             param_mtp_bytes=param_mtp_bytes,
+            param_engram_bytes=param_engram_bytes,
             activation_attention_bytes=activation_attention_bytes,
             activation_ffn_bytes=activation_ffn_bytes,
             # 透明度

@@ -145,6 +145,11 @@ class ModelConfig(BaseModel):
     fp8_native: bool = False
     fp8_scaling_mode: Literal["delayed", "online_per_tensor", "block_mxfp8"] | None = None
 
+    # Analytical research knobs. Engram is modeled as a globally sharded sparse
+    # memory table; KV Mirror reduces the K/V and indexer side of CSA/HCA.
+    engram_params: float = 0.0
+    kv_mirror_reuse_ratio: float = 0.0
+
     # **论文报告的训练 AMP dtype**（informational + auto_pick/sidebar 默认值）。
     # 这是 paper 实际跑训练时用的精度策略（不是硬件支持的最低精度），跟
     # `strategy.amp_dtype` 配合使用：
@@ -211,6 +216,8 @@ class ModelConfig(BaseModel):
             assert len(self.is_moe_per_layer) == self.num_layers
             assert self.top_k is not None
             assert self.moe_intermediate_size is not None
+        assert self.engram_params >= 0.0
+        assert 0.0 <= self.kv_mirror_reuse_ratio < 1.0
         return self
 
 

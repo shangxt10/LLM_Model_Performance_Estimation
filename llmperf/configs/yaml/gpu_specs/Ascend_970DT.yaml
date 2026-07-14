@@ -1,0 +1,12 @@
+name: Ascend_970DT
+fp4_tflops: 15000.0
+fp8_tflops: 7500.0
+fp16_tflops: 3750.0
+fp32_tflops: 57.5
+bf16_vector_tflops: 115.0
+memory_bandwidth: 14400000000000.0
+memory_capacity: 288000000000.0
+launch_overhead: 6.0e-06
+pcie_bandwidth: 64000000000.0
+dies_per_package: 1
+intra_package_link: null

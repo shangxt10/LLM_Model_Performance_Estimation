@@ -41,3 +41,30 @@ def test_bf16_training_bf16_norm_equals_native() -> None:
     cfg["strategy"]["amp_dtype"] = "bf16"
     _, _, m = run_simulation(cfg)
     assert math.isclose(m.mfu, m.mfu_bf16, rel_tol=1e-9)
+
+
+def test_fp4_training_bf16_norm_is_four_times_native_on_970dt() -> None:
+    """Ascend_970DT FP4 peak is 4x BF16 peak, so BF16-normalized MFU should
+    be 4x native FP4 MFU.
+    """
+    from llmperf.configs.cluster_configs import CLUSTER_REGISTRY
+    from llmperf.configs.model_configs import MODEL_REGISTRY
+    from llmperf.core.strategy_search import auto_pick
+
+    model = MODEL_REGISTRY["DeepSeekV4-Pro-20T-Paper"]
+    cluster = CLUSTER_REGISTRY["Ascend_970DT_8192"]
+    auto = auto_pick(model, cluster, seq_len=4096, token_budget=64 * 1024 * 1024)
+
+    assert auto.strategy.amp_dtype == "fp4"
+    cfg = {
+        "model": "DeepSeekV4-Pro-20T-Paper",
+        "cluster": "Ascend_970DT_8192",
+        "strategy": auto.strategy.model_dump(),
+    }
+    _, _, metrics = run_simulation(cfg)
+
+    ratio = metrics.mfu_bf16 / max(metrics.mfu, 1e-12)
+    assert math.isclose(ratio, 4.0, rel_tol=2e-3), (
+        f"BF16/native ratio expected 4.00 for Ascend_970DT FP4 training, "
+        f"got {ratio:.4f}"
+    )
